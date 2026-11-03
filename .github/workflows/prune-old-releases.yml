@@ -1,0 +1,43 @@
+name: Prune old releases
+
+# Only the newest release stays downloadable. Runs when a release is
+# published (electron-builder uploads drafts, they are published by hand)
+# and deletes every release with a LOWER version, plus its tag. Releases
+# with a higher version are never touched, so re-publishing an old one
+# can't wipe newer ones.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const current = context.payload.release;
+            const parse = (tag) => tag.replace(/^v/, "").split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+            const lower = (a, b) => {
+              const x = parse(a), y = parse(b);
+              for (let i = 0; i < Math.max(x.length, y.length); i++) {
+                if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+              }
+              return false;
+            };
+            const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            for (const r of releases) {
+              if (r.id === current.id || r.draft || !lower(r.tag_name, current.tag_name)) continue;
+              await github.rest.repos.deleteRelease({ owner, repo, release_id: r.id });
+              try {
+                await github.rest.git.deleteRef({ owner, repo, ref: `tags/${r.tag_name}` });
+              } catch (e) {
+                core.warning(`tag ${r.tag_name}: ${e.message}`);
+              }
+              core.info(`deleted ${r.tag_name}`);
+            }
